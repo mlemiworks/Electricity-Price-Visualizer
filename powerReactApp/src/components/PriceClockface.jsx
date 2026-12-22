@@ -275,6 +275,7 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     marginBottom: 12,
     gap: 16,
   },
@@ -289,6 +290,8 @@ const styles = {
     borderRadius: 6,
     overflow: 'hidden',
     background: '#1a1d1e',
+    // overflow: hidden lets a flex item shrink below its content width, which clipped the labels
+    flexShrink: 0,
   },
   tab: {
     background: 'transparent',
