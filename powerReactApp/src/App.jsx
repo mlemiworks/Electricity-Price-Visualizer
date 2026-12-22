@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import PriceClockface from './components/PriceClockface';
 //import WeatherWidget from "./components/weatherWidget";
-import { fetchData } from './utils/api';
+import { fetchData, fetchServerStatus } from './utils/api';
 
 const RETRY_DELAYS_MS = [2000, 4000, 8000];
+const STATUS_POLL_MS = 3000;
 
 const App = () => {
   const [dataToDisplay, setDataToDisplay] = useState([]);
@@ -14,6 +15,8 @@ const App = () => {
   const [now, setNow] = useState(new Date().getHours());
   const [status, setStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
   const [reloadKey, setReloadKey] = useState(0);
+  // True once the server has had to retry ENTSO-E, i.e. the price provider is slow or failing
+  const [providerTrouble, setProviderTrouble] = useState(false);
 
   const [dates, setDates] = useState([]);
 
@@ -44,7 +47,8 @@ const App = () => {
     const fetchAndSetData = async () => {
       setStatus('loading');
 
-      // The backend may still be waking up on Render's free tier, so retry before giving up
+      // Network errors usually mean the backend is still waking up on Render's free tier,
+      // so retry those before giving up
       for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
         try {
           const data = await fetchData();
@@ -61,8 +65,10 @@ const App = () => {
           setDataToDisplay(todaysData);
           setStatus('ready');
           return;
-        } catch {
+        } catch (error) {
           if (cancelled) return;
+          // 503 means the server already retried ENTSO-E and gave up, so don't retry again
+          if (error.status === 503) break;
           if (attempt < RETRY_DELAYS_MS.length) {
             await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
             if (cancelled) return;
@@ -78,6 +84,22 @@ const App = () => {
       cancelled = true;
     };
   }, [reloadKey]);
+
+  // While loading, ask the server whether it has moved on to a second ENTSO-E attempt
+  useEffect(() => {
+    if (status !== 'loading') return;
+
+    const interval = setInterval(async () => {
+      try {
+        const { attempt } = await fetchServerStatus();
+        if (attempt >= 2) setProviderTrouble(true);
+      } catch {
+        // Server not reachable yet (e.g. still waking up), try again on the next tick
+      }
+    }, STATUS_POLL_MS);
+
+    return () => clearInterval(interval);
+  }, [status]);
 
   useEffect(() => {
     if (tomorrowsPrices.hourly?.length > 1) {
@@ -129,16 +151,23 @@ const App = () => {
           <p>{dates[showTomorrow ? 1 : 0]}</p>
         </div>
         {status === 'loading' && (
-          <p className="statusMessage">Ladataan hintoja…</p>
+          <p className="statusMessage">
+            {providerTrouble
+              ? 'Hintatietojen tarjoajalla on mahdollisesti häiriöitä. Lataus voi kestää hetken.'
+              : 'Ladataan hintoja…'}
+          </p>
         )}
         {status === 'error' && (
           <div className="statusMessage">
-            <p>Hintojen lataus epäonnistui.</p>
+            <p>Hintatietojen haku epäonnistui.</p>
             <button
               className="dayToggle"
-              onClick={() => setReloadKey(k => k + 1)}
+              onClick={() => {
+                setProviderTrouble(false);
+                setReloadKey(k => k + 1);
+              }}
             >
-              Yritä uudelleen
+              Lataa uudelleen
             </button>
           </div>
         )}

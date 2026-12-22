@@ -18,8 +18,9 @@ if (!apiKey) {
   console.error("VITE_API_KEY is not set. Price data cannot be fetched.");
 }
 
-const FETCH_TIMEOUT_MS = 10000;
-const MAX_FETCH_ATTEMPTS = 3;
+// ENTSO-E often takes 15-45 s to respond, so the timeout must be generous
+const FETCH_TIMEOUT_MS = 60000;
+const MAX_FETCH_ATTEMPTS = 2;
 const RETRY_BASE_DELAY_MS = 2000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,8 +41,13 @@ const fetchOnce = async () => {
   return parseData(xmlData);
 };
 
+// Which ENTSO-E attempt is running (0 = none). Exposed via /api/status so the
+// frontend can tell users when the price provider is having trouble.
+let currentAttempt = 0;
+
 const fetchWithRetry = async () => {
   for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+    currentAttempt = attempt;
     try {
       const parsedData = await fetchOnce();
 
@@ -68,6 +74,7 @@ const fetchData = () => {
   if (!inFlightFetch) {
     inFlightFetch = fetchWithRetry().finally(() => {
       inFlightFetch = null;
+      currentAttempt = 0;
     });
   }
   return inFlightFetch;
@@ -111,6 +118,11 @@ cron.schedule(
     timezone: "Europe/Helsinki",
   }
 );
+
+// Lets the frontend show a notice when the first ENTSO-E attempt has failed
+app.get("/api/status", (req, res) => {
+  res.json({ attempt: currentAttempt });
+});
 
 // If data is not in cache, fetch it on demand
 app.get("/api", async (req, res) => {
