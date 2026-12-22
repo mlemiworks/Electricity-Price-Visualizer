@@ -3,6 +3,8 @@ import PriceClockface from './components/PriceClockface';
 //import WeatherWidget from "./components/weatherWidget";
 import { fetchData } from './utils/api';
 
+const RETRY_DELAYS_MS = [2000, 4000, 8000];
+
 const App = () => {
   const [dataToDisplay, setDataToDisplay] = useState([]);
   const [todaysPrices, setTodaysPrices] = useState([]);
@@ -10,6 +12,8 @@ const App = () => {
   const [showTomorrow, setShowTomorrow] = useState(false);
   const [dayButtonDisabled, setDayButtonDisabled] = useState(true);
   const [now, setNow] = useState(new Date().getHours());
+  const [status, setStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [dates, setDates] = useState([]);
 
@@ -35,24 +39,45 @@ const App = () => {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchAndSetData = async () => {
-      const data = await fetchData();
-      const todaysData = data.todaysPrices;
-      console.log('Fetched data:', data);
+      setStatus('loading');
 
-      setTodaysPrices(todaysData);
+      // The backend may still be waking up on Render's free tier, so retry before giving up
+      for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+        try {
+          const data = await fetchData();
+          if (cancelled) return;
 
-      // wont show tomorrow button if there is not enough data
-      if (data.tomorrowsPrices.hourly?.length > 6) {
-        const tomorrowsData = data.tomorrowsPrices;
-        setTomorrowsPrices(tomorrowsData);
+          const todaysData = data.todaysPrices;
+          setTodaysPrices(todaysData);
+
+          // wont show tomorrow button if there is not enough data
+          if (data.tomorrowsPrices?.hourly?.length > 6) {
+            setTomorrowsPrices(data.tomorrowsPrices);
+          }
+
+          setDataToDisplay(todaysData);
+          setStatus('ready');
+          return;
+        } catch {
+          if (cancelled) return;
+          if (attempt < RETRY_DELAYS_MS.length) {
+            await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+            if (cancelled) return;
+          }
+        }
       }
 
-      setDataToDisplay(todaysData);
+      setStatus('error');
     };
 
     fetchAndSetData();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
 
   useEffect(() => {
     if (tomorrowsPrices.hourly?.length > 1) {
@@ -103,6 +128,20 @@ const App = () => {
         <div className="dateInfo">
           <p>{dates[showTomorrow ? 1 : 0]}</p>
         </div>
+        {status === 'loading' && (
+          <p className="statusMessage">Ladataan hintoja…</p>
+        )}
+        {status === 'error' && (
+          <div className="statusMessage">
+            <p>Hintojen lataus epäonnistui.</p>
+            <button
+              className="dayToggle"
+              onClick={() => setReloadKey(k => k + 1)}
+            >
+              Yritä uudelleen
+            </button>
+          </div>
+        )}
         <PriceClockface
           prices={dataToDisplay.hourly?.map(p => p.price) ?? []}
           quarters={dataToDisplay.quarterly?.map(p => p.price) ?? []}

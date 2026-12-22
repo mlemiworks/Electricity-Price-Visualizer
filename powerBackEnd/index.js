@@ -18,29 +18,59 @@ if (!apiKey) {
   console.error("VITE_API_KEY is not set. Price data cannot be fetched.");
 }
 
-const fetchData = async () => {
-  if (!apiKey) return;
+const FETCH_TIMEOUT_MS = 10000;
+const MAX_FETCH_ATTEMPTS = 3;
+const RETRY_BASE_DELAY_MS = 2000;
 
-  try {
-    const [periodStart, periodEnd] = formatDatesForApi();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    const url = `https://web-api.tp.entsoe.eu/api?documentType=A44&out_Domain=10YFI-1--------U&in_Domain=10YFI-1--------U&periodStart=${periodStart}&periodEnd=${periodEnd}&securityToken=${apiKey}`;
+// One attempt against the ENTSO-E API. Throws on any failure.
+const fetchOnce = async () => {
+  const [periodStart, periodEnd] = formatDatesForApi();
 
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`API responded with status ${response.status}`);
-    }
+  const url = `https://web-api.tp.entsoe.eu/api?documentType=A44&out_Domain=10YFI-1--------U&in_Domain=10YFI-1--------U&periodStart=${periodStart}&periodEnd=${periodEnd}&securityToken=${apiKey}`;
 
-    const xmlData = await response.text();
-    const parsedData = await parseData(xmlData);
-
-    // Only update cache after a successful fetch and parse
-    dataCache.del("priceData");
-    dataCache.set("priceData", parsedData);
-    console.log(`Fetched ${parsedData.todaysPrices.hourly.length} hourly points for today`);
-  } catch (err) {
-    console.error("Failed to fetch price data:", err.message);
+  // Without a timeout a slow response can hang the request until Render's proxy gives up
+  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!response.ok) {
+    throw new Error(`API responded with status ${response.status}`);
   }
+
+  const xmlData = await response.text();
+  return parseData(xmlData);
+};
+
+const fetchWithRetry = async () => {
+  for (let attempt = 1; attempt <= MAX_FETCH_ATTEMPTS; attempt++) {
+    try {
+      const parsedData = await fetchOnce();
+
+      // Only update cache after a successful fetch and parse
+      dataCache.set("priceData", parsedData);
+      console.log(`Fetched ${parsedData.todaysPrices.hourly.length} hourly points for today`);
+      return;
+    } catch (err) {
+      console.error(`Failed to fetch price data (attempt ${attempt}/${MAX_FETCH_ATTEMPTS}):`, err.message);
+      if (attempt < MAX_FETCH_ATTEMPTS) {
+        await sleep(RETRY_BASE_DELAY_MS * attempt);
+      }
+    }
+  }
+};
+
+// Share a single in-flight fetch between the startup fetch, cron jobs and API requests,
+// so a cold start doesn't fire several parallel requests at ENTSO-E.
+let inFlightFetch = null;
+
+const fetchData = () => {
+  if (!apiKey) return Promise.resolve();
+
+  if (!inFlightFetch) {
+    inFlightFetch = fetchWithRetry().finally(() => {
+      inFlightFetch = null;
+    });
+  }
+  return inFlightFetch;
 };
 
 // Initial fetch on startup
@@ -63,13 +93,14 @@ cron.schedule(
   "0 0 * * *",
   () => {
     const cachedData = dataCache.get("priceData");
-    if (!cachedData) {
+    // Only shift if tomorrow's prices were actually fetched, otherwise today would end up empty
+    if (!cachedData || !cachedData.tomorrowsPrices?.hourly?.length) {
       fetchData();
     } else {
       const shiftedData = {
         ...cachedData,
         todaysPrices: cachedData.tomorrowsPrices,
-        tomorrowsPrices: [],
+        tomorrowsPrices: { hourly: [], quarterly: [] },
       };
       dataCache.set("priceData", shiftedData);
       console.log("Shifted data for new day");

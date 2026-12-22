@@ -51,6 +51,11 @@ body {
   margin-bottom: 5px;
 }
 
+.statusMessage {
+  text-align: center;
+  margin: 10px 0;
+}
+
 .dayToggle {
   width: 200px;
   cursor: pointer;
